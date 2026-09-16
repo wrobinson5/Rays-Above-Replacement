@@ -127,5 +127,9 @@ pitches25 <- pitches25 |>
   left_join(select(ap25, pitcher, role), by = "pitcher")
 ```
 
+```{r}
+pitches_all <- bind_rows(`2023` = pitches23, `2024` = pitches24, `2025` = pitches25, .id = "season")
+```
+
 
 
