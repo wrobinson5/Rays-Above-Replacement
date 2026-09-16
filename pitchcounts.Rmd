@@ -41,4 +41,91 @@ pitches25 <- pitches25 |>
   ungroup()
 ```
 
+```{r}
+sp23 <- pitches23 |>
+  filter(inning == 1, outs == 0, pitchnum == 1) |>
+  distinct(gameid, pitcher)
+
+ap23 <- pitches23 |>
+  group_by(pitcher) |>
+  summarise(
+    appearances = n_distinct(gameid),
+    starts = n_distinct(
+      sp23$gameid[sp23$pitcher == first(pitcher)]
+    ),
+    .groups = "drop"
+  )
+
+ap23 <- ap23 |>
+  mutate(
+    startperc = starts / appearances)
+
+ap23 <- ap23 |>
+  mutate(
+    role = if_else(startperc >= 0.50, "SP", "RP")
+  )
+
+pitches23 <- pitches23 |>
+  left_join(select(ap23, pitcher, role), by = "pitcher")
+```
+
+```{r}
+sp24 <- pitches24 |>
+  filter(inning == 1, outs == 0, pitchnum == 1) |>
+  distinct(gameid, pitcher)
+
+ap24 <- pitches24 |>
+  group_by(pitcher) |>
+  summarise(
+    appearances = n_distinct(gameid),
+    starts = n_distinct(
+      sp24$gameid[sp24$pitcher == first(pitcher)]
+    ),
+    .groups = "drop"
+  )
+
+ap24 <- ap24 |>
+  mutate(
+    startperc = starts / appearances)
+
+
+ap24 <- ap24 |>
+  mutate(
+    role = if_else(startperc >= 0.50, "SP", "RP")
+  )
+
+pitches24 <- pitches24 |>
+  left_join(select(ap24, pitcher, role), by = "pitcher")
+```
+
+```{r}
+sp25 <- pitches25 |>
+  filter(inning == 1, outs == 0, pitchnum == 1) |>
+  distinct(gameid, pitcher)
+
+ap25 <- pitches25 |>
+  group_by(pitcher) |>
+  summarise(
+    appearances = n_distinct(gameid),
+    starts = n_distinct(
+      sp25$gameid[sp25$pitcher == first(pitcher)]
+    ),
+    .groups = "drop"
+  )
+
+ap25 <- ap25 |>
+  mutate(
+    startperc = starts / appearances)
+
+
+ap25 <- ap25 |>
+  mutate(
+    role = if_else(startperc >= 0.50, "SP", "RP")
+  )
+
+pitches25 <- pitches25 |>
+  left_join(select(ap25, pitcher, role), by = "pitcher")
+```
+
+
 
