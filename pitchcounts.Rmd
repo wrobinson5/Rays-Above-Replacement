@@ -1,0 +1,135 @@
+---
+title: "Pitch Count"
+author: "Max Pannell"
+date: "2026-09-14"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r}
+pitches23 <- read.csv("pitches_23.csv")
+pitches24 <- read.csv("pitches_24.csv")
+pitches25 <- read.csv("pitches_25.csv")
+library(tidyverse)
+```
+
+```{r}
+pitches23 <- pitches23 |>
+  arrange(gameid, pitcher, ab, pitchnum) |>
+  group_by(gameid, pitcher) |>
+  mutate(pitchcount = row_number()) |>
+  ungroup()
+```
+
+```{r}
+pitches24 <- pitches24 |>
+  arrange(gameid, pitcher, ab, pitchnum) |>
+  group_by(gameid, pitcher) |>
+  mutate(pitchcount = row_number()) |>
+  ungroup()
+```
+
+```{r}
+pitches25 <- pitches25 |>
+  arrange(gameid, pitcher, ab, pitchnum) |>
+  group_by(gameid, pitcher) |>
+  mutate(pitchcount = row_number()) |>
+  ungroup()
+```
+
+```{r}
+sp23 <- pitches23 |>
+  filter(inning == 1, outs == 0, pitchnum == 1) |>
+  distinct(gameid, pitcher)
+
+ap23 <- pitches23 |>
+  group_by(pitcher) |>
+  summarise(
+    appearances = n_distinct(gameid),
+    starts = n_distinct(
+      sp23$gameid[sp23$pitcher == first(pitcher)]
+    ),
+    .groups = "drop"
+  )
+
+ap23 <- ap23 |>
+  mutate(
+    startperc = starts / appearances)
+
+ap23 <- ap23 |>
+  mutate(
+    role = if_else(startperc >= 0.50, "SP", "RP")
+  )
+
+pitches23 <- pitches23 |>
+  left_join(select(ap23, pitcher, role), by = "pitcher")
+```
+
+```{r}
+sp24 <- pitches24 |>
+  filter(inning == 1, outs == 0, pitchnum == 1) |>
+  distinct(gameid, pitcher)
+
+ap24 <- pitches24 |>
+  group_by(pitcher) |>
+  summarise(
+    appearances = n_distinct(gameid),
+    starts = n_distinct(
+      sp24$gameid[sp24$pitcher == first(pitcher)]
+    ),
+    .groups = "drop"
+  )
+
+ap24 <- ap24 |>
+  mutate(
+    startperc = starts / appearances)
+
+
+ap24 <- ap24 |>
+  mutate(
+    role = if_else(startperc >= 0.50, "SP", "RP")
+  )
+
+pitches24 <- pitches24 |>
+  left_join(select(ap24, pitcher, role), by = "pitcher")
+```
+
+```{r}
+sp25 <- pitches25 |>
+  filter(inning == 1, outs == 0, pitchnum == 1) |>
+  distinct(gameid, pitcher)
+
+ap25 <- pitches25 |>
+  group_by(pitcher) |>
+  summarise(
+    appearances = n_distinct(gameid),
+    starts = n_distinct(
+      sp25$gameid[sp25$pitcher == first(pitcher)]
+    ),
+    .groups = "drop"
+  )
+
+ap25 <- ap25 |>
+  mutate(
+    startperc = starts / appearances)
+
+
+ap25 <- ap25 |>
+  mutate(
+    role = if_else(startperc >= 0.50, "SP", "RP")
+  )
+
+pitches25 <- pitches25 |>
+  left_join(select(ap25, pitcher, role), by = "pitcher")
+```
+
+```{r}
+pitches_all <- bind_rows(`2023` = pitches23, `2024` = pitches24, `2025` = pitches25, .id = "season")
+```
+
+
+
