@@ -129,6 +129,8 @@ pitches25 <- pitches25 |>
 
 ```{r}
 pitches_all <- bind_rows(`2023` = pitches23, `2024` = pitches24, `2025` = pitches25, .id = "season")
+saveRDS(pitches_all, "pitches_all.rds")
+#  write.csv(pitches_all, "pitches_all.csv")
 ```
 
 
