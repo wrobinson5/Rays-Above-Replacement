@@ -1,0 +1,382 @@
+---
+title: "Four-Seam Fastball Consistency+"
+author: "Will Robinson"
+date: "2026-10-12"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Data Preparation
+
+```{r}
+library(tidyverse)
+library(lme4)
+
+# Convert measurements to numeric and identify each pitcher-season.
+pitches_all <- readRDS("pitches_all.rds") |>
+  mutate(
+    across(c(spinrate, relspeed, vertbreak, horzbreak, pitchcount),
+           ~ as.numeric(as.character(.x))),
+    pitcher_year = interaction(pitcher, season, drop = TRUE)
+  )
+
+# Align horizontal break across throwing hands; verify the source sign convention.
+pitches_all <- pitches_all |>
+  mutate(
+    horzbreak_adj = case_when(
+      pitcherthrows == "L" ~ -horzbreak,
+      pitcherthrows == "R" ~ horzbreak,
+      TRUE ~ NA_real_
+    )
+  )
+```
+
+```{r}
+# Count all pitches, including relief appearances, toward seasonal eligibility.
+pitcher_year_counts <- pitches_all |>
+  group_by(pitcher_year) |>
+  summarise(total_pitches = n(), .groups = "drop")
+
+pitches_all <- pitches_all |>
+  left_join(pitcher_year_counts, by = "pitcher_year")
+
+# Model only starting-role four-seam fastballs from qualifying pitcher-seasons.
+fastballs1000 <- pitches_all |>
+  filter(total_pitches >= 1000, role == "SP", pitchname == "FF",
+         !is.na(pitcher), !is.na(season))
+```
+
+```{r}
+# Display all missing/nonfinite measurement counts before fitting the models.
+fastballs1000 |>
+  summarise(
+    total_fastballs = n(),
+    across(c(spinrate, relspeed, vertbreak, horzbreak_adj, pitchcount),
+           ~ sum(!is.finite(.x)), .names = "missing_{.col}")
+  ) |>
+  print(width = Inf)
+
+# Use the same complete pitches in all models; pitchcount represents total outing workload.
+fastballs_model <- fastballs1000 |>
+  filter(
+    if_all(c(spinrate, relspeed, vertbreak, horzbreak_adj, pitchcount),
+           ~ is.finite(.x)),
+    pitchcount >= 1
+  )
+
+pitcher_lookup <- fastballs_model |>
+  group_by(pitcher_year, pitcher, season) |>
+  summarise(
+    total_pitches = first(total_pitches),
+    n_fastballs = n(),
+    min_pitchcount = min(pitchcount),
+    max_pitchcount = max(pitchcount),
+    .groups = "drop"
+  ) |>
+  rename(year = season)
+```
+
+## Mixed-Effects Models
+
+```{r}
+# Model spin rate using an overall workload slope and pitcher-season random intercepts/slopes.
+spinrate_fb_lmm <- lmer(
+  spinrate ~ pitchcount + (1 + pitchcount | pitcher_year),
+  data = fastballs_model
+)
+
+# Extract the total pitcher-season slope, including fixed and random effects, in rpm per pitch.
+spinrate_fb_coefficients <- coef(spinrate_fb_lmm)$pitcher_year |>
+  rownames_to_column("pitcher_year") |>
+  rename(intercept_spinrate = `(Intercept)`, coefficient_spinrate = pitchcount)
+```
+
+```{r}
+# Model velocity using an overall workload slope and pitcher-season random intercepts/slopes.
+relspeed_fb_lmm <- lmer(
+  relspeed ~ pitchcount + (1 + pitchcount | pitcher_year),
+  data = fastballs_model
+)
+
+# Extract the total pitcher-season velocity slope in mph per pitch.
+relspeed_fb_coefficients <- coef(relspeed_fb_lmm)$pitcher_year |>
+  rownames_to_column("pitcher_year") |>
+  rename(intercept_relspeed = `(Intercept)`, coefficient_relspeed = pitchcount)
+```
+
+```{r}
+# Model IVB using an overall workload slope and pitcher-season random intercepts/slopes.
+vertbreak_fb_lmm <- lmer(
+  vertbreak ~ pitchcount + (1 + pitchcount | pitcher_year),
+  data = fastballs_model
+)
+
+# Extract the total pitcher-season IVB slope in inches per pitch.
+vertbreak_fb_coefficients <- coef(vertbreak_fb_lmm)$pitcher_year |>
+  rownames_to_column("pitcher_year") |>
+  rename(intercept_vertbreak = `(Intercept)`, coefficient_vertbreak = pitchcount)
+```
+
+```{r}
+# Model adjusted HB using an overall workload slope and pitcher-season random intercepts/slopes.
+horzbreak_fb_lmm <- lmer(
+  horzbreak_adj ~ pitchcount + (1 + pitchcount | pitcher_year),
+  data = fastballs_model
+)
+
+# Extract the total pitcher-season adjusted HB slope in inches per pitch.
+horzbreak_fb_coefficients <- coef(horzbreak_fb_lmm)$pitcher_year |>
+  rownames_to_column("pitcher_year") |>
+  rename(intercept_horzbreak = `(Intercept)`, coefficient_horzbreak = pitchcount)
+```
+
+```{r}
+# Check for singular fits and convergence messages before interpreting rankings.
+models <- list(
+  spinrate = spinrate_fb_lmm,
+  relspeed = relspeed_fb_lmm,
+  vertbreak = vertbreak_fb_lmm,
+  horzbreak = horzbreak_fb_lmm
+)
+
+# Computational checks do not establish model assumptions or ranking reliability.
+model_checks <- imap_dfr(models, function(model, metric_name) {
+  messages <- model@optinfo$conv$lme4$messages
+  tibble(
+    metric = metric_name,
+    singular = isSingular(model),
+    convergence_message = if (is.null(messages)) "None" else paste(messages, collapse = "; ")
+  )
+})
+
+model_checks
+```
+
+## Combine Pitcher-Season Slopes
+
+```{r}
+# Combine the four estimated slopes into one row per pitcher-season.
+fastballs_stat_draft <- spinrate_fb_coefficients |>
+  select(pitcher_year, coefficient_spinrate) |>
+  inner_join(
+    relspeed_fb_coefficients |> select(pitcher_year, coefficient_relspeed),
+    by = "pitcher_year"
+  ) |>
+  inner_join(
+    vertbreak_fb_coefficients |> select(pitcher_year, coefficient_vertbreak),
+    by = "pitcher_year"
+  ) |>
+  inner_join(
+    horzbreak_fb_coefficients |> select(pitcher_year, coefficient_horzbreak),
+    by = "pitcher_year"
+  )
+
+# Restore pitcher names, seasons, sample sizes, and workload coverage.
+fastballs_stat_draft <- fastballs_stat_draft |>
+  left_join(pitcher_lookup, by = "pitcher_year")
+```
+
+## Standardize the Four Metrics
+
+```{r}
+# Express each value relative to its comparison group's mean and standard deviation.
+standardize_slope <- function(x) {
+  s <- sd(x)
+  if (length(x) < 2 || any(!is.finite(x)) || !is.finite(s) || s == 0) {
+    stop("Cannot standardize: insufficient variation or invalid values.")
+  }
+  (x - mean(x)) / s
+}
+
+# Standardize signed slopes by season; more positive slopes earn higher component scores.
+fastballs_stat_draft <- fastballs_stat_draft |>
+  group_by(year) |>
+  mutate(
+    spinrate = standardize_slope(coefficient_spinrate),
+    relspeed = standardize_slope(coefficient_relspeed),
+    vertbreak = standardize_slope(coefficient_vertbreak),
+    horzbreak = standardize_slope(coefficient_horzbreak)
+  ) |>
+  ungroup()
+```
+
+## Calculate Consistency+
+
+```{r}
+# Average four components equally, then rescale within season to mean 100 and SD 10.
+fastballs_stat <- fastballs_stat_draft |>
+  mutate(fastball = (spinrate + relspeed + vertbreak + horzbreak) / 4) |>
+  group_by(year) |>
+  mutate(fastball_plus = 100 + 10 * standardize_slope(fastball)) |>
+  ungroup() |>
+  select(
+    pitcher, year, fastball, fastball_plus,
+    coefficient_spinrate, coefficient_relspeed,
+    coefficient_vertbreak, coefficient_horzbreak,
+    total_pitches, n_fastballs, min_pitchcount, max_pitchcount
+  ) |>
+  arrange(year, desc(fastball_plus))
+
+# 100 is the qualifying seasonal average; higher scores reflect more favorable signed trends.
+fastballs_stat |>
+  group_by(year) |>
+  summarise(
+    pitcher_seasons = n(),
+    mean_plus = mean(fastball_plus),
+    sd_plus = sd(fastball_plus),
+    .groups = "drop"
+  )
+```
+
+## Top 10 by Season
+
+```{r, fig.width=12, fig.height=6}
+# Select the highest 10 scores per season, breaking exact ties alphabetically.
+top10 <- fastballs_stat |>
+  group_by(year) |>
+  arrange(desc(fastball_plus), pitcher, .by_group = TRUE) |>
+  slice_head(n = 10) |>
+  ungroup()
+
+# Plot rankings separately by season without displaying a results table.
+top10_plot <- top10 |>
+  mutate(plot_id = reorder(paste(pitcher, year, sep = " | "), fastball_plus)) |>
+  ggplot(aes(x = fastball_plus, y = plot_id)) +
+  geom_segment(aes(x = 100, xend = fastball_plus, yend = plot_id),
+               color = "steelblue", linewidth = 1) +
+  geom_point(color = "steelblue", size = 3) +
+  geom_vline(xintercept = 100, linetype = "dashed", color = "grey50") +
+  facet_wrap(~ year, scales = "free_y") +
+  scale_y_discrete(labels = function(x) sub(" \\| .*", "", x)) +
+  labs(title = "Top 10 Four-Seam Consistency+ Scores by Season",
+       x = "Consistency+", y = NULL) +
+  theme_minimal()
+
+top10_plot
+```
+
+## Bottom 10 by Season
+
+```{r, fig.width=12, fig.height=6}
+# Select the lowest 10 scores per season, breaking exact ties alphabetically.
+bottom10 <- fastballs_stat |>
+  group_by(year) |>
+  arrange(fastball_plus, pitcher, .by_group = TRUE) |>
+  slice_head(n = 10) |>
+  ungroup()
+
+# Reverse label ordering so the lowest score appears at the top of each seasonal panel.
+bottom10_plot <- bottom10 |>
+  mutate(plot_id = reorder(paste(pitcher, year, sep = " | "), -fastball_plus)) |>
+  ggplot(aes(x = fastball_plus, y = plot_id)) +
+  geom_segment(aes(x = 100, xend = fastball_plus, yend = plot_id),
+               color = "firebrick", linewidth = 1) +
+  geom_point(color = "firebrick", size = 3) +
+  geom_vline(xintercept = 100, linetype = "dashed", color = "grey50") +
+  facet_wrap(~ year, scales = "free_y") +
+  scale_y_discrete(labels = function(x) sub(" \\| .*", "", x)) +
+  labs(title = "Bottom 10 Four-Seam Consistency+ Scores by Season",
+       x = "Consistency+", y = NULL) +
+  theme_minimal()
+
+bottom10_plot
+```
+
+## Distribution by Season
+
+```{r, fig.width=12, fig.height=4}
+# Each observation is one pitcher-season; seasonal means and SDs are fixed at 100 and 10.
+# These panels compare distribution shapes rather than absolute changes between seasons.
+distribution_plot <- ggplot(fastballs_stat, aes(x = fastball_plus)) +
+  geom_histogram(aes(y = after_stat(density)), binwidth = 3,
+                 fill = "steelblue", color = "white", alpha = 0.5) +
+  geom_density(color = "navy", linewidth = 1) +
+  geom_vline(xintercept = 100, linetype = "dashed", color = "firebrick") +
+  facet_wrap(~ year) +
+  labs(title = "Four-Seam Consistency+ Distribution by Season",
+       x = "Consistency+", y = "Density") +
+  theme_minimal()
+
+distribution_plot
+```
+
+## Presentation Visuals
+
+```{r, fig.width=9, fig.height=4.5}
+# Choose one season for readable presentation visuals; change this value to 2023 or 2024.
+presentation_year <- "2025"
+presentation_data <- fastballs_stat |> filter(year == presentation_year)
+
+# Use larger fonts and a white background for slide-ready plots.
+presentation_theme <- theme_minimal(base_size = 17) +
+  theme(
+    plot.title = element_text(face = "bold", size = 21),
+    panel.grid.minor = element_blank(),
+    plot.background = element_rect(fill = "white", color = NA)
+  )
+
+slide_distribution <- ggplot(presentation_data, aes(x = fastball_plus)) +
+  geom_histogram(aes(y = after_stat(density)), binwidth = 3,
+                 fill = "steelblue", color = "white", alpha = 0.5) +
+  geom_density(color = "navy", linewidth = 1) +
+  geom_vline(xintercept = 100, linetype = "dashed", color = "firebrick") +
+  labs(title = paste(presentation_year, "Four-Seam Consistency+"),
+       x = "Consistency+ (100 = seasonal average)", y = "Density") +
+  presentation_theme
+
+slide_distribution
+```
+
+```{r, fig.width=11, fig.height=6}
+# Use the selected season's top and bottom 10 with a shared score axis.
+slide_rankings_data <- bind_rows(
+  top10 |> filter(year == presentation_year) |> mutate(group = "Top 10"),
+  bottom10 |> filter(year == presentation_year) |> mutate(group = "Bottom 10")
+) |>
+  mutate(
+    group = factor(group, levels = c("Top 10", "Bottom 10")),
+    label_order = if_else(group == "Top 10", fastball_plus, -fastball_plus),
+    plot_id = reorder(paste(pitcher, group, sep = " | "), label_order)
+  )
+
+# Show scores directly on the plot while omitting sample-size and ranking tables.
+slide_rankings <- ggplot(
+  slide_rankings_data,
+  aes(x = fastball_plus, y = plot_id, color = group)
+) +
+  geom_segment(aes(x = 100, xend = fastball_plus, yend = plot_id),
+               linewidth = 1) +
+  geom_point(size = 3) +
+  geom_text(aes(label = sprintf("%.1f", fastball_plus)),
+            nudge_y = 0.3, size = 4, show.legend = FALSE) +
+  geom_vline(xintercept = 100, linetype = "dashed", color = "grey50") +
+  facet_wrap(~ group, scales = "free_y") +
+  scale_color_manual(values = c("Top 10" = "steelblue", "Bottom 10" = "firebrick")) +
+  scale_y_discrete(labels = function(x) sub(" \\| .*", "", x)) +
+  labs(title = paste(presentation_year, "Four-Seam Consistency+ Rankings"),
+       x = "Consistency+", y = NULL) +
+  presentation_theme +
+  theme(legend.position = "none", axis.text.y = element_text(size = 12))
+
+slide_rankings
+```
+
+```{r}
+# Save high-resolution PNGs to insert into the presentation.
+dir.create("presentation_visuals", showWarnings = FALSE)
+
+ggsave(
+  file.path("presentation_visuals", paste0("distribution_", presentation_year, ".png")),
+  slide_distribution, width = 9, height = 4.5, dpi = 300, bg = "white"
+)
+
+ggsave(
+  file.path("presentation_visuals", paste0("rankings_", presentation_year, ".png")),
+  slide_rankings, width = 11, height = 6, dpi = 300, bg = "white"
+)
+
+# Later: expand pitch types, model relievers separately, and add metric sorting/multi-select.
+```
