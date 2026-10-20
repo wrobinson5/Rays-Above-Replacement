@@ -43,6 +43,8 @@ pitcher_year_counts <- pitches_all |>
 pitches_all <- pitches_all |>
   left_join(pitcher_year_counts, by = "pitcher_year")
 
+pitches_all <- pitches_all[, 1:47] |> rename(total_pitches=total_pitches.x)
+
 # Model only starting-role four-seam fastballs from qualifying pitcher-seasons.
 fastballs1000 <- pitches_all |>
   filter(total_pitches >= 1000, role == "SP", pitchname %in% c("FF", "FA"))
@@ -186,7 +188,7 @@ fastballs_stat_draft <- spinrate_fb_coefficients |>
 
 # Restore pitcher names, seasons, sample sizes, and workload coverage.
 fastballs_stat_draft <- fastballs_stat_draft |>
-  left_join(pitcher_lookup, by = "pitcher_year")
+  left_join(pitcher_lookup_fb, by = "pitcher_year")
 ```
 
 ## Standardize the Four Metrics
@@ -320,7 +322,6 @@ distribution_plot
 # Filter for sinkers thrown by SPs with 1000+ pitches; create a lookup for sinker data
 sinkers1000 <- pitches_all |>
   filter(total_pitches >= 1000, role == "SP", pitchname %in% c("SI", "FT"))
-         !is.na(pitcher), !is.na(season))
 
 sinkers1000 |>
   summarise(
@@ -548,4 +549,240 @@ distribution_plot_si <- ggplot(sinkers_stat_abs, aes(x = sinker_plus)) +
   theme_minimal()
 
 distribution_plot_si
+```
+
+# Sliders
+
+```{r}
+# Filter for sliders thrown by SPs with 1000+ pitches; create a lookup for slider data
+sliders1000 <- pitches_all |>
+  filter(total_pitches >= 1000, role=="SP", pitchname %in% c("SL"))
+         !is.na(pitcher), !is.na(season))
+
+sliders1000 |>
+  summarise(
+    total_sliders = n(),
+    across(c(spinrate, relspeed, vertbreak, horzbreak_adj, pitchcount),
+           ~ sum(!is.finite(.x)), .names = "missing_{.col}")
+  ) |>
+  print(width = Inf)
+
+sliders_model <- sliders1000 |>
+  filter(
+    if_all(c(spinrate, relspeed, vertbreak, horzbreak_adj, pitchcount),
+           ~ is.finite(.x)),
+    pitchcount >= 1
+  )
+
+pitcher_lookup_sl <- sliders_model |>
+  group_by(pitcher_year, pitcher, season) |>
+  summarise(
+    total_pitches = first(total_pitches),
+    n_sliders = n(),
+    min_pitchcount = min(pitchcount),
+    max_pitchcount = max(pitchcount),
+    .groups = "drop"
+  ) |>
+  rename(year = season)
+```
+
+## Mixed-Effects Models
+
+```{r}
+spinrate_sl_lmm <- lmer(
+  spinrate ~ pitchcount + (1 + pitchcount | pitcher_year),
+  data = sliders_model
+)
+
+# Extract the total pitcher-season slope, including fixed and random effects, in rpm per pitch.
+spinrate_sl_coefficients <- coef(spinrate_sl_lmm)$pitcher_year |>
+  rownames_to_column("pitcher_year") |>
+  rename(intercept_spinrate = `(Intercept)`, coefficient_spinrate = pitchcount)
+
+spinrate_sl_coefficients$coefficient_spinrate <- abs(spinrate_sl_coefficients$coefficient_spinrate)
+```
+
+```{r}
+# Model velocity using an overall workload slope and pitcher-season random intercepts/slopes.
+relspeed_sl_lmm <- lmer(
+  relspeed ~ pitchcount + (1 + pitchcount | pitcher_year),
+  data = sliders_model
+)
+
+# Extract the total pitcher-season velocity slope in mph per pitch.
+relspeed_sl_coefficients <- coef(relspeed_sl_lmm)$pitcher_year |>
+  rownames_to_column("pitcher_year") |>
+  rename(intercept_relspeed = `(Intercept)`, coefficient_relspeed = pitchcount)
+
+relspeed_sl_coefficients$coefficient_relspeed <- abs(relspeed_sl_coefficients$coefficient_relspeed)
+```
+
+```{r}
+# Model IVB using an overall workload slope and pitcher-season random intercepts/slopes.
+vertbreak_sl_lmm <- lmer(
+  vertbreak ~ pitchcount + (1 + pitchcount | pitcher_year),
+  data = sliders_model
+)
+
+# Extract the total pitcher-season IVB slope in inches per pitch.
+vertbreak_sl_coefficients <- coef(vertbreak_sl_lmm)$pitcher_year |>
+  rownames_to_column("pitcher_year") |>
+  rename(intercept_vertbreak = `(Intercept)`, coefficient_vertbreak = pitchcount)
+
+vertbreak_sl_coefficients$coefficient_vertbreak <- abs(vertbreak_sl_coefficients$coefficient_vertbreak)
+```
+
+```{r}
+# Model adjusted HB using an overall workload slope and pitcher-season random intercepts/slopes.
+horzbreak_sl_lmm <- lmer(
+  horzbreak_adj ~ pitchcount + (1 + pitchcount | pitcher_year),
+  data = sliders_model
+)
+
+# Extract the total pitcher-season adjusted HB slope in inches per pitch.
+horzbreak_sl_coefficients <- coef(horzbreak_sl_lmm)$pitcher_year |>
+  rownames_to_column("pitcher_year") |>
+  rename(intercept_horzbreak = `(Intercept)`, coefficient_horzbreak = pitchcount)
+
+horzbreak_sl_coefficients$coefficient_horzbreak <- abs(horzbreak_sl_coefficients$coefficient_horzbreak)
+```
+
+## Combine Pitcher-Season Slopes
+
+```{r}
+# Combine the four estimated slopes into one row per pitcher-season.
+sliders_stat_draft <- spinrate_sl_coefficients |>
+  select(pitcher_year, coefficient_spinrate) |>
+  inner_join(
+    relspeed_sl_coefficients |> select(pitcher_year, coefficient_relspeed),
+    by = "pitcher_year"
+  ) |>
+  inner_join(
+    vertbreak_sl_coefficients |> select(pitcher_year, coefficient_vertbreak),
+    by = "pitcher_year"
+  ) |>
+  inner_join(
+    horzbreak_sl_coefficients |> select(pitcher_year, coefficient_horzbreak),
+    by = "pitcher_year"
+  )
+
+# Restore pitcher names, seasons, sample sizes, and workload coverage.
+sliders_stat_draft <- sliders_stat_draft |>
+  left_join(pitcher_lookup_sl, by = "pitcher_year")
+```
+
+## Standardize the Four Metrics
+
+```{r}
+# Standardize signed slopes by season; more positive slopes earn higher component scores.
+sliders_stat_draft <- sliders_stat_draft |>
+  group_by(year) |>
+  mutate(
+    spinrate = standardize_slope(coefficient_spinrate),
+    relspeed = standardize_slope(coefficient_relspeed),
+    vertbreak = standardize_slope(coefficient_vertbreak),
+    horzbreak = standardize_slope(coefficient_horzbreak)
+  ) |>
+  ungroup()
+```
+
+## Calculate Consistency+
+
+```{r}
+# Average four components equally, then rescale within season to mean 100 and SD 10.
+# Average is negative since negative numbers indicates a metric changes less -> higher consistency
+sliders_stat_abs <- sliders_stat_draft |>
+  mutate(slider = -(spinrate + relspeed + vertbreak + horzbreak) / 4) |>
+  group_by(year) |>
+  mutate(slider_plus = 100 + 10 * standardize_slope(slider)) |>
+  ungroup() |>
+  select(
+    pitcher, year, slider, slider_plus,
+    coefficient_spinrate, coefficient_relspeed,
+    coefficient_vertbreak, coefficient_horzbreak,
+    total_pitches, n_sliders, min_pitchcount, max_pitchcount
+  ) |>
+  arrange(year, desc(slider_plus))
+
+# 100 is the qualifying seasonal average; higher scores reflect more favorable signed trends.
+sliders_stat_abs |>
+  group_by(year) |>
+  summarise(
+    pitcher_seasons = n(),
+    mean_plus = mean(slider_plus),
+    sd_plus = sd(slider_plus),
+    .groups = "drop"
+  )
+```
+
+## Top 10 by Season
+
+```{r, fig.width=12, fig.height=6}
+# Select the highest 10 scores per season, breaking exact ties alphabetically.
+top10_sl <- sliders_stat_abs |>
+  group_by(year) |>
+  arrange(desc(slider_plus), pitcher, .by_group = TRUE) |>
+  slice_head(n = 10) |>
+  ungroup()
+
+# Plot rankings separately by season without displaying a results table.
+top10_sl_plot <- top10_sl |>
+  mutate(plot_id = reorder(paste(pitcher, year, sep = " | "), slider_plus)) |>
+  ggplot(aes(x = slider_plus, y = plot_id)) +
+  geom_segment(aes(x = 100, xend = slider_plus, yend = plot_id),
+               color = "steelblue", linewidth = 1) +
+  geom_point(color = "steelblue", size = 3) +
+  geom_vline(xintercept = 100, linetype = "dashed", color = "grey50") +
+  facet_wrap(~ year, scales = "free_y") +
+  scale_y_discrete(labels = function(x) sub(" \\| .*", "", x)) +
+  labs(title = "Top 10 Slider Consistency+ Scores by Season",
+       x = "Consistency+", y = NULL) +
+  theme_minimal()
+
+top10_sl_plot
+```
+
+## Bottom 10 by Season
+
+```{r, fig.width=12, fig.height=6}
+# Select the lowest 10 scores per season, breaking exact ties alphabetically.
+bottom10_sl <- sliders_stat_abs |>
+  group_by(year) |>
+  arrange(slider_plus, pitcher, .by_group = TRUE) |>
+  slice_head(n = 10) |>
+  ungroup()
+
+# Reverse label ordering so the lowest score appears at the top of each seasonal panel.
+bottom10_sl_plot <- bottom10_sl |>
+  mutate(plot_id = reorder(paste(pitcher, year, sep = " | "), -slider_plus)) |>
+  ggplot(aes(x = slider_plus, y = plot_id)) +
+  geom_segment(aes(x = 100, xend = slider_plus, yend = plot_id),
+               color = "firebrick", linewidth = 1) +
+  geom_point(color = "firebrick", size = 3) +
+  geom_vline(xintercept = 100, linetype = "dashed", color = "grey50") +
+  facet_wrap(~ year, scales = "free_y") +
+  scale_y_discrete(labels = function(x) sub(" \\| .*", "", x)) +
+  labs(title = "Bottom 10 Slider Consistency+ Scores by Season",
+       x = "Consistency+", y = NULL) +
+  theme_minimal()
+
+bottom10_sl_plot
+```
+
+## Distribution by Season
+
+```{r, fig.width=12, fig.height=4}
+# Each observation is one pitcher-season; seasonal means and SDs are fixed at 100 and 10.
+# These panels compare distribution shapes rather than absolute changes between seasons.
+distribution_plot_sl <- ggplot(sliders_stat_abs, aes(x = slider_plus)) +
+  geom_histogram(aes(y = after_stat(density)), binwidth = 3,
+                 fill = "steelblue", color = "white", alpha = 0.5) +
+  geom_density(color = "navy", linewidth = 1) +
+  geom_vline(xintercept = 100, linetype = "dashed", color = "firebrick") +
+  facet_wrap(~ year) +
+  labs(title = "Slider Consistency+ Distribution by Season",
+       x = "Consistency+", y = "Density") +
+  theme_minimal()
+
+distribution_plot_sl
 ```
