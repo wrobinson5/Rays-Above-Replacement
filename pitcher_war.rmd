@@ -28,10 +28,8 @@ war <- read_csv("pitcher_bWAR_2023_2025.csv", show_col_types = FALSE) |>
 
 ```{r}
 pitcher_WAR <- pitchers |>
-  left_join(crosswalk, by = c("pitcher", "year"),
-            relationship = "many-to-one") |>
-  left_join(war, by = c("player_ID", "year"),
-            relationship = "many-to-one")
+  left_join(crosswalk, by = c("pitcher", "year"), relationship = "many-to-one") |>
+  left_join(war, by = c("player_ID", "year"), relationship = "many-to-one")
 
 # check missing matches before saving
 pitcher_WAR |>
