@@ -1,0 +1,39 @@
+---
+title: "Preparing Pitcher WAR"
+author: "Will Robinson"
+date: "2026-10-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(tidyverse)
+
+# one row per pitcher-season, including starters and relievers
+pitchers <- readRDS("pitches_all.rds") |>
+  transmute(pitcher = as.character(pitcher), year = as.character(season)) |>
+  distinct()
+
+crosswalk <- read_csv("pitcher_war_crosswalk.csv", col_types = cols(.default = col_character())) |>
+  select(pitcher, year, player_ID) |>
+  distinct()
+
+# keep the ID and season from the downloaded Baseball-Reference table
+war <- read_csv("pitcher_bWAR_2023_2025.csv", show_col_types = FALSE) |>
+  transmute(player_ID, year = as.character(year), bWAR = WAR)
+```
+
+```{r}
+pitcher_WAR <- pitchers |>
+  left_join(crosswalk, by = c("pitcher", "year"), relationship = "many-to-one") |>
+  left_join(war, by = c("player_ID", "year"), relationship = "many-to-one")
+
+# check missing matches before saving
+pitcher_WAR |>
+  filter(is.na(player_ID) | is.na(bWAR))
+
+saveRDS(pitcher_WAR, "pitcher_WAR.rds")
+```

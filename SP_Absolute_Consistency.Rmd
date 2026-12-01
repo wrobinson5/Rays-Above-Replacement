@@ -1,0 +1,424 @@
+---
+title: "Starting Pitcher Absolute-Value Consistency+"
+author: "Will Robinson"
+date: "2026-11-04"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = TRUE)
+```
+
+## Parameters
+
+Starting pitchers need at least 1,000 season pitches, and included pitch types must represent at least 5% of their arsenal.
+
+```{r}
+library(tidyverse)
+library(lme4)
+
+minimum_pitches <- 1000
+minimum_usage <- 0.05
+metric_weights <- c(spinrate = 0.25, relspeed = 0.25, inducedvertbreak = 0.25, horzbreak_adj = 0.25)
+
+# choose overall ratings or a specific pitch and characteristic
+selected_scope <- "Overall"
+selected_pitch <- "Fastball"
+selected_metric <- "All metrics"  # Velocity, Spin rate, IVB, HB, or All metrics
+
+stopifnot(all(is.finite(metric_weights)), all(metric_weights >= 0), abs(sum(metric_weights) - 1) < 0.000001)
+```
+
+## Data and Eligibility
+
+```{r}
+pitch_labels <- c(
+  FF = "Fastball", FA = "Fastball", SI = "Sinker", FT = "Sinker",
+  SL = "Slider", CH = "Changeup", FC = "Cutter", CU = "Curveball",
+  ST = "Sweeper", FS = "Splitter", KC = "Knuckle Curve", SV = "Slurve",
+  FO = "Forkball", CS = "Slow Curve", SC = "Screwball", KN = "Knuckleball"
+)
+
+pitches_all <- readRDS("pitches_all.rds") |>
+  mutate(
+    across(c(spinrate, relspeed, inducedvertbreak, horzbreak, pitchcount), ~ as.numeric(as.character(.x))),
+    pitcher_year = as.character(interaction(pitcher, season, drop = TRUE)),
+    horzbreak_adj = case_when(pitcherthrows == "L" ~ -horzbreak, pitcherthrows == "R" ~ horzbreak, TRUE ~ NA_real_),
+    pitch_type = recode(pitchname, !!!pitch_labels, .default = pitchname)
+  ) |>
+  filter(!is.na(pitcher), !is.na(season))
+
+# season role includes any relief appearances by qualifying starters
+pitch_usage <- pitches_all |>
+  group_by(pitcher_year) |>
+  mutate(total_pitches = n()) |>
+  ungroup() |>
+  filter(role == "SP", total_pitches >= minimum_pitches) |>
+  group_by(pitcher_year, pitcher, season) |>
+  mutate(total_sp_pitches = n()) |>
+  group_by(pitcher_year, pitcher, season, pitch_type) |>
+  summarise(
+    total_pitches = first(total_pitches), total_sp_pitches = first(total_sp_pitches),
+    pitch_type_count = n(), usage = pitch_type_count / total_sp_pitches, .groups = "drop"
+  ) |>
+  filter(pitch_type %in% unique(pitch_labels), usage >= minimum_usage) |>
+  rename(year = season) |>
+  mutate(year = as.character(year))
+
+pitches_all <- pitches_all |> filter(is.na(pitchname) | pitchname != "EP")
+
+# retain all complete pitches at their actual pitch counts
+model_data <- pitches_all |>
+  filter(role == "SP", is.finite(pitchcount), pitchcount >= 1, !is.na(gameid)) |>
+  semi_join(pitch_usage, by = c("pitcher_year", "pitch_type")) |>
+  filter(if_all(all_of(names(metric_weights)), ~ is.finite(.x))) |>
+  mutate(
+    appearance_id = interaction(pitcher_year, gameid, drop = TRUE),
+    workload = (pitchcount - 1) / 10
+  )
+
+sample_counts <- model_data |> count(pitcher_year, pitch_type, name = "n_used")
+
+pitch_info <- pitch_usage |>
+  left_join(sample_counts, by = c("pitcher_year", "pitch_type")) |>
+  mutate(n_used = replace_na(n_used, 0L))
+```
+
+## Models
+
+Each characteristic has pitcher-season intercepts and slopes and appearance intercepts; individual regressions are used when mixed-model support or fitting checks are insufficient.
+
+```{r}
+standardize <- function(x) {
+  valid <- is.finite(x)
+  result <- rep(NA_real_, length(x))
+  s <- sd(x[valid])
+  if (sum(valid) >= 2 && is.finite(s) && s > 0) {
+    result[valid] <- (x[valid] - mean(x[valid])) / s
+  }
+  result
+}
+
+models <- list()
+estimates <- list()
+fit_notes <- list()
+
+# workload zero represents pitch 1; stored slopes are change per pitch
+for (type in unique(pitch_labels)) {
+  type_data <- model_data |> filter(pitch_type == type)
+
+  for (metric in names(metric_weights)) {
+    model_name <- paste(type, metric, sep = "_")
+    method <- "Unavailable"
+    note <- "No complete eligible pitches"
+    fit <- NULL
+    result <- tibble(pitcher_year = character(), intercept = double(), slope = double())
+
+    if (nrow(type_data) > 0) {
+      pitch_data <- type_data
+      response_mean <- mean(pitch_data[[metric]])
+      response_sd <- sd(pitch_data[[metric]])
+      n_seasons <- n_distinct(pitch_data$pitcher_year)
+      note <- "Insufficient support for mixed model"
+
+      if (n_seasons >= 3 && nrow(pitch_data) > 2 * n_seasons &&
+          n_distinct(pitch_data$pitchcount) >= 2 &&
+          is.finite(response_sd) && response_sd > 0) {
+
+        pitch_data$response <- (pitch_data[[metric]] - response_mean) / response_sd
+        fit <- tryCatch(
+          suppressMessages(suppressWarnings(lmer(
+            response ~ workload + (1 + workload | pitcher_year) + (1 | appearance_id),
+            data = pitch_data,
+            control = lmerControl(optimizer = "nloptwrap", optCtrl = list(maxeval = 10000))
+          ))),
+          error = function(e) NULL
+        )
+
+        if (!is.null(fit)) {
+          converged <- is.null(fit@optinfo$conv$lme4$messages) && all(fit@optinfo$conv$opt == 0)
+          singular <- isSingular(fit)
+          if (converged && !singular) method <- "LMM"
+          note <- if (!converged) "Convergence flag" else if (singular) "Singular fit" else "Passed fitting checks"
+        } else {
+          note <- "Mixed-model fitting error"
+        }
+      }
+
+      if (method == "LMM") {
+        models[[model_name]] <- fit
+        result <- coef(fit)$pitcher_year |>
+          rownames_to_column("pitcher_year") |>
+          transmute(
+            pitcher_year, intercept = response_mean + `(Intercept)` * response_sd,
+            slope = workload * response_sd / 10
+          )
+      } else {
+        method <- "Individual LM"
+        pitcher_estimates <- list()
+
+        # appearance indicators give each game its own intercept in the fallback
+        for (id in unique(pitch_data$pitcher_year)) {
+          pitcher_data <- pitch_data |> filter(pitcher_year == id)
+          pitcher_data$characteristic <- pitcher_data[[metric]]
+          games <- n_distinct(pitcher_data$appearance_id)
+          intercept <- slope <- NA_real_
+
+          within_variation <- pitcher_data |>
+            group_by(appearance_id) |>
+            summarise(varies = n_distinct(workload) >= 2, .groups = "drop")
+
+          if (nrow(pitcher_data) > games + 1 && any(within_variation$varies)) {
+            pitcher_fit <- if (games > 1) {
+              lm(characteristic ~ workload + factor(appearance_id), data = pitcher_data)
+            } else {
+              lm(characteristic ~ workload, data = pitcher_data)
+            }
+            slope <- unname(coef(pitcher_fit)["workload"]) / 10
+            if (games == 1) intercept <- unname(coef(pitcher_fit)["(Intercept)"])
+          }
+
+          pitcher_estimates[[id]] <- tibble(pitcher_year = id, intercept = intercept, slope = slope)
+        }
+        result <- bind_rows(pitcher_estimates)
+      }
+    }
+
+    estimates[[model_name]] <- result |>
+      mutate(pitch_type = type, metric = metric, method = method)
+    fit_notes[[model_name]] <- tibble(
+      pitch_type = type, metric = metric, method = method, note = note
+    )
+  }
+}
+
+slopes <- bind_rows(estimates)
+model_checks <- bind_rows(fit_notes)
+```
+
+## Scores
+
+Absolute slope magnitudes are standardized within pitch type and season and reversed so smaller changes receive higher ratings; the four characteristics retain equal weights.
+
+```{r}
+# retain raw estimates when too few peers exist for a seasonal plus score
+components <- crossing(pitch_info, metric = names(metric_weights)) |>
+  left_join(slopes, by = c("pitcher_year", "pitch_type", "metric")) |>
+  mutate(method = replace_na(method, "Unavailable")) |>
+  group_by(pitch_type, year, metric) |>
+  mutate(component_z = -standardize(abs(slope))) |>
+  ungroup()
+
+combined <- components |>
+  group_by(pitcher_year, pitcher, year, pitch_type) |>
+  summarise(component_z = sum(component_z * unname(metric_weights[metric])), .groups = "drop") |>
+  mutate(metric = "All metrics", slope = NA_real_)
+
+pitch_scores <- bind_rows(
+  components |>
+    select(pitcher_year, pitcher, year, pitch_type, metric, component_z, slope),
+  combined
+) |>
+  group_by(pitch_type, year, metric) |>
+  mutate(consistency_plus = 100 + 10 * standardize(component_z)) |>
+  ungroup() |>
+  left_join(pitch_info |> select(-pitcher, -year),
+            by = c("pitcher_year", "pitch_type")) |>
+  mutate(
+    role = "SP",
+    metric = recode(metric, spinrate = "Spin rate", relspeed = "Velocity", inducedvertbreak = "IVB", horzbreak_adj = "HB")
+  )
+
+# usage weights are recalculated among pitch types with available scores
+pitch_weights <- pitch_scores |>
+  filter(is.finite(consistency_plus)) |>
+  group_by(pitcher_year, year, metric) |>
+  mutate(
+    pitch_weight = pitch_type_count / sum(pitch_type_count),
+    arsenal_coverage = sum(pitch_type_count) / total_sp_pitches
+  ) |>
+  ungroup()
+
+overall_scores <- pitch_weights |>
+  group_by(pitcher_year, pitcher, year, role, metric) |>
+  summarise(
+    weighted_consistency_plus = sum(consistency_plus * pitch_weight),
+    arsenal_coverage = first(arsenal_coverage), .groups = "drop"
+  ) |>
+  group_by(year, role, metric) |>
+  mutate(consistency_plus = 100 + 10 * standardize(weighted_consistency_plus)) |>
+  ungroup()
+
+app_scores <- bind_rows(
+  pitch_scores |> mutate(scope = "Pitch"),
+  overall_scores |> mutate(scope = "Overall", pitch_type = "All qualifying pitches")
+)
+
+# save the full score table for the dashboard
+saveRDS(app_scores, "SP_absolute_consistency_scores.rds")
+```
+
+## Pitcher Counts and Fitting Methods
+
+```{r}
+pitch_counts <- pitch_info |>
+  group_by(pitch_type) |>
+  summarise(
+    pitchers = n_distinct(pitcher), pitcher_seasons = n(),
+    pitches_used = sum(n_used), .groups = "drop"
+  )
+
+method_summary <- model_checks |>
+  group_by(pitch_type) |>
+  summarise(method = paste(unique(method), collapse = " / "), .groups = "drop")
+
+pitch_counts |>
+  left_join(method_summary, by = "pitch_type") |>
+  knitr::kable()
+```
+
+## Select Plot Data
+
+```{r}
+plot_data <- app_scores |>
+  filter(scope == selected_scope, metric == selected_metric)
+
+if (selected_scope == "Pitch") {
+  plot_data <- plot_data |> filter(pitch_type == selected_pitch)
+}
+
+plot_data <- plot_data |>
+  filter(is.finite(consistency_plus)) |>
+  mutate(value = consistency_plus, panel = selected_metric)
+
+raw_view <- nrow(plot_data) == 0 && selected_scope == "Pitch"
+
+# show absolute changes per 10 pitches when seasonal plus scores are unavailable
+if (raw_view) {
+  plot_data <- pitch_scores |>
+    filter(pitch_type == selected_pitch, metric != "All metrics", is.finite(slope))
+  if (selected_metric != "All metrics") {
+    plot_data <- plot_data |> filter(metric == selected_metric)
+  }
+  plot_data <- plot_data |> mutate(value = abs(slope) * 10, panel = metric)
+}
+
+plot_label <- if (selected_scope == "Overall") "Overall Starter Absolute-Value" else paste("Starter Absolute-Value", selected_pitch)
+axis_label <- if (raw_view) "Absolute change per 10 pitches" else "Consistency+"
+reference <- if (raw_view) 0 else 100
+```
+
+## Top 10
+
+```{r, fig.width=12, fig.height=6}
+ranking_plot <- function(data, highest = TRUE) {
+  if (nrow(data) == 0) return(NULL)
+
+  ranked <- data |>
+    mutate(order_value = if (highest != raw_view) value else -value) |>
+    group_by(year, panel) |>
+    arrange(desc(order_value), pitcher, .by_group = TRUE) |>
+    slice_head(n = 10) |>
+    ungroup() |>
+    mutate(label = reorder(paste(pitcher, year, panel, sep = " | "), order_value))
+
+  color <- if (highest) "steelblue" else "firebrick"
+  ggplot(ranked, aes(x = value, y = label)) +
+    geom_segment(aes(x = reference, xend = value, yend = label), color = color, linewidth = 1) +
+    geom_point(color = color, size = 3) +
+    geom_vline(xintercept = reference, linetype = "dashed", color = "grey50") +
+    facet_wrap(vars(panel, year), scales = "free", ncol = 3) +
+    scale_y_discrete(labels = function(x) sub(" \\| .*", "", x)) +
+    labs(
+      title = paste(if (highest) "Top 10" else "Bottom 10", plot_label,
+                    if (raw_view) "Absolute Slopes" else "Consistency+"),
+      x = axis_label, y = NULL
+    ) +
+    theme_minimal(base_size = 12)
+}
+
+ranking_plot(plot_data)
+```
+
+## Bottom 10
+
+```{r, fig.width=12, fig.height=6}
+ranking_plot(plot_data, highest = FALSE)
+```
+
+## Density
+
+```{r, fig.width=12, fig.height=5}
+if (nrow(plot_data) > 0) {
+  density_data <- plot_data |>
+    group_by(panel, year) |>
+    filter(n() >= 2, n_distinct(value) >= 2) |>
+    ungroup()
+
+  # single observations appear as rug marks
+  print(
+    ggplot(plot_data, aes(x = value)) +
+      geom_density(data = density_data, fill = "steelblue", color = "navy", alpha = 0.35) +
+      geom_rug(color = "steelblue") +
+      geom_vline(xintercept = reference, linetype = "dashed", color = "firebrick") +
+      facet_wrap(vars(panel, year), scales = "free", ncol = 3) +
+      labs(
+        title = paste(plot_label,
+                      if (raw_view) "Absolute Slope Distribution" else "Consistency+ Distribution"),
+        x = axis_label, y = "Density"
+      ) +
+      theme_minimal(base_size = 12)
+  )
+}
+```
+
+## Consistency+ and Pitcher bWAR
+
+Seasonal correlations measure the same-season association between starter Consistency+ and total season pitching bWAR.
+
+```{r}
+war <- readRDS("pitcher_WAR.rds") |>
+  mutate(year = as.character(year))
+
+stopifnot(!anyDuplicated(war[c("pitcher", "year")]))
+
+# match overall and component scores to season bWAR
+war_comparison <- overall_scores |>
+  mutate(year = as.character(year)) |>
+  left_join(war |> select(pitcher, year, bWAR),
+            by = c("pitcher", "year"), relationship = "many-to-one") |>
+  filter(is.finite(consistency_plus), is.finite(bWAR))
+
+war_results <- war_comparison |>
+  group_by(year, metric) |>
+  group_modify(~ {
+    usable <- nrow(.x) >= 3 &&
+      n_distinct(.x$consistency_plus) > 1 && n_distinct(.x$bWAR) > 1
+
+    pearson <- if (usable) cor(.x$consistency_plus, .x$bWAR) else NA_real_
+    spearman <- if (usable) {
+      cor(.x$consistency_plus, .x$bWAR, method = "spearman")
+    } else NA_real_
+
+    tibble(pitcher_seasons = nrow(.x), pearson_r = pearson,
+           spearman_r = spearman, r_squared = pearson^2)
+  }) |>
+  ungroup()
+
+knitr::kable(war_results, digits = 3)
+```
+
+```{r, fig.width=12, fig.height=5}
+war_plot_metric <- "All metrics"  # Velocity, Spin rate, IVB, or HB
+
+ggplot(war_comparison |> filter(metric == war_plot_metric),
+       aes(x = consistency_plus, y = bWAR)) +
+  geom_point(color = "steelblue", alpha = 0.65) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = "firebrick") +
+  geom_vline(xintercept = 100, linetype = "dashed", color = "grey50") +
+  facet_wrap(vars(year), ncol = 3) +
+  labs(
+    title = paste("Starter Absolute-Value Consistency+ and Pitcher bWAR:", war_plot_metric),
+    x = "Consistency+", y = "Season pitching bWAR"
+  ) +
+  theme_minimal(base_size = 12)
+```

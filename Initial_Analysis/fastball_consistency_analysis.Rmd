@@ -1,0 +1,236 @@
+---
+title: "Pitch Characteristics and Workload: Exploratory Analysis"
+author: "Will Robinson"
+date: "2026-10-26"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = TRUE, fig.width = 11, fig.height = 6)
+```
+
+## Data
+
+Workload summaries include all pitch types. Characteristic trends use four-seam fastballs (`FF + FA`). SP and RP describe each pitcher's season role.
+
+```{r}
+library(tidyverse)
+library(lme4)
+
+trend_pitches <- c("FF", "FA")
+minimum_sample <- 100  # exploratory minimum for pitcher-season summaries
+
+pitches <- readRDS("../pitches_all.rds") |>
+  mutate(
+    year = as.character(season),
+    across(c(relspeed, spinrate, inducedvertbreak, horzbreak, pitchcount), ~ as.numeric(as.character(.x))),
+    hb_adj = case_when(pitcherthrows == "L" ~ -horzbreak, pitcherthrows == "R" ~ horzbreak, TRUE ~ NA_real_)
+  ) |>
+  filter(!is.na(pitcher), !is.na(year), role %in% c("SP", "RP"))
+
+theme_set(theme_minimal(base_size = 12))
+```
+
+## Pitchers by season and role
+
+```{r}
+pitches |>
+  distinct(year, pitcher, role) |>
+  count(year, role, name = "pitchers") |>
+  knitr::kable()
+```
+
+## Pitch totals by pitcher
+
+The five highest pitch totals for each season and role are shown below.
+
+```{r}
+pitcher_workload <- pitches |>
+  group_by(year, pitcher, role) |>
+  summarise(total_pitches = n(), appearances = n_distinct(gameid), .groups = "drop")
+
+pitcher_workload |>
+  group_by(year, role) |>
+  arrange(desc(total_pitches), pitcher, .by_group = TRUE) |>
+  slice_head(n = 5) |>
+  ungroup() |>
+  select(year, role, pitcher, total_pitches, appearances) |>
+  knitr::kable()
+```
+
+## Seasonal workload distributions
+
+Each observation represents one pitcher-season. The dashed line marks the current 1,000-pitch starter requirement - still working on RP.
+
+```{r}
+ggplot(pitcher_workload, aes(x = total_pitches, fill = role, color = role)) +
+  geom_density(alpha = 0.25) +
+  geom_vline(xintercept = 1000, linetype = "dashed", color = "grey40") +
+  facet_wrap(~ year) +
+  labs(title = "Season pitch totals by role", x = "Total pitches in the season", y = "Density", fill = "Role", color = "Role")
+
+pitcher_workload |>
+  group_by(year, role) |>
+  summarise(pitchers = n(), median_pitches = median(total_pitches), p25 = quantile(total_pitches, 0.25),
+    p75 = quantile(total_pitches, 0.75), .groups = "drop") |>
+  knitr::kable(digits = 0)
+```
+
+## Possible eligibility cutoffs
+
+These counts show sample retention at different cutoffs. Stability is not guaranteed.
+
+```{r}
+crossing(pitcher_workload, cutoff = c(100, 250, 500, 750, 1000)) |>
+  group_by(year, role, cutoff) |>
+  summarise(eligible = sum(total_pitches >= cutoff), percent_retained = 100 * mean(total_pitches >= cutoff), .groups = "drop") |>
+  knitr::kable(digits = 1)
+```
+
+## Pitch-type sample sizes
+
+```{r}
+pitches |>
+  count(year, pitchname, pitchname_desc, name = "pitches") |>
+  arrange(year, desc(pitches)) |>
+  knitr::kable()
+```
+
+## Available four-seam measurements
+
+```{r}
+ff <- pitches |>
+  filter(pitchname %in% trend_pitches, is.finite(pitchcount), pitchcount >= 1)
+
+# check missing values before using a common sample for the four characteristics
+ff |>
+  group_by(year, role) |>
+  summarise(pitches = n(), pitchers = n_distinct(pitcher), missing_velo = sum(!is.finite(relspeed)), missing_spin = sum(!is.finite(spinrate)),
+    missing_ivb = sum(!is.finite(inducedvertbreak)), missing_hb = sum(!is.finite(hb_adj)), .groups = "drop") |>
+  knitr::kable()
+```
+
+## Workload within appearances
+
+These distributions include all pitch types. A SP's relief appearances remain in the SP season category.
+
+```{r}
+appearance_workload <- pitches |>
+  filter(is.finite(pitchcount), pitchcount >= 1) |>
+  group_by(year, pitcher, role, gameid) |>
+  summarise(last_pitchcount = max(pitchcount), .groups = "drop")
+
+ggplot(appearance_workload, aes(x = last_pitchcount, fill = role, color = role)) +
+  geom_density(alpha = 0.25) +
+  facet_wrap(~ year) +
+  labs(title = "Workload per appearance by season role", x = "Last recorded pitch count", y = "Density", fill = "Role", color = "Role")
+```
+
+## Velocity, spin rate, IVB, and HB
+
+All four characteristics use the same complete pitches. Horizontal break is reversed for left-handed pitchers.
+
+```{r}
+ff_complete <- ff |>
+  filter(if_all(c(relspeed, spinrate, inducedvertbreak, hb_adj), ~ is.finite(.x)))
+
+metric_labels <- c(relspeed = "Velocity (mph)", spinrate = "Spin rate (rpm)", inducedvertbreak = "IVB (in)", hb_adj = "Adjusted HB (in)")
+
+characteristics <- ff_complete |>
+  select(year, pitcher, role, gameid, pitchcount, all_of(names(metric_labels))) |>
+  pivot_longer(all_of(names(metric_labels)), names_to = "metric", values_to = "value")
+
+characteristics |>
+  group_by(year, role, metric) |>
+  summarise(pitches = n(), mean = mean(value), sd = sd(value), .groups = "drop") |>
+  mutate(metric = recode(metric, !!!metric_labels)) |>
+  knitr::kable(digits = 2)
+```
+
+## Sample size across workload
+
+```{r}
+ff_complete |>
+  count(year, role, pitchcount, name = "pitches") |>
+  ggplot(aes(x = pitchcount, y = pitches, color = role)) +
+  geom_line() +
+  facet_wrap(~ year) +
+  labs(title = "Available four-seam pitches across workload", x = "Pitch count within appearance", y = "Pitches", color = "Role")
+```
+
+## Changes from individual baselines
+
+The baseline is each pitcher's seasonal average at pitch counts 1–10. Changes are divided by the pitcher-season SD of that characteristic to compare different units.
+
+```{r}
+baselines <- characteristics |>
+  group_by(year, pitcher, role, metric) |>
+  summarise(pitches = n(), baseline_n = sum(pitchcount <= 10), baseline = if (any(pitchcount <= 10)) mean(value[pitchcount <= 10]) else NA_real_,
+    within_sd = sd(value), .groups = "drop")
+
+relative_data <- characteristics |>
+  left_join(baselines, by = c("year", "pitcher", "role", "metric"), relationship = "many-to-one") |>
+  filter(pitches >= minimum_sample, baseline_n >= 10, is.finite(baseline), is.finite(within_sd), within_sd > 0) |>
+  mutate(change_sd = (value - baseline) / within_sd, workload_bin = 10 * floor((pitchcount - 1) / 10) + 5.5)
+
+# average within pitcher before averaging across pitchers in each workload bin
+relative_trends <- relative_data |>
+  group_by(year, pitcher, role, metric, workload_bin) |>
+  summarise(change_sd = mean(change_sd), .groups = "drop") |>
+  group_by(year, role, metric, workload_bin) |>
+  summarise(change_sd = mean(change_sd), pitchers = n(), .groups = "drop")
+
+ggplot(relative_trends, aes(x = workload_bin, y = change_sd, color = role)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line() +
+  facet_wrap(vars(metric, year), ncol = 3, labeller = labeller(metric = metric_labels)) +
+  labs(title = "Four-seam changes from individual baselines", x = "Pitch count within appearance",
+    y = "Average change in pitcher-season SD units", color = "Role")
+```
+
+Positive values indicate numerical increases, which do not necessarily indicate better pitch quality. Pitcher representation can change between workload bins.
+
+## Initial mixed model
+
+Separate velocity models allow pitcher-seasons to have different baselines and slopes. Appearance intercepts account for differences in baseline velocity between outings.
+
+```{r}
+model_data <- ff_complete |>
+  semi_join(baselines |> filter(metric == "relspeed", pitches >= minimum_sample),
+            by = c("year", "pitcher", "role")) |>
+  mutate(workload = (pitchcount - 40) / 10, pitcher_year = interaction(pitcher, year, drop = TRUE),
+    appearance_id = interaction(pitcher, year, gameid, drop = TRUE), year = factor(year))
+
+velocity_models <- list()
+for (r in c("SP", "RP")) {
+  d <- model_data |> filter(role == r)
+  velocity_models[[r]] <- lmer(
+    relspeed ~ workload + year + (1 + workload || pitcher_year) + (1 | appearance_id),
+    data = d, control = lmerControl(optimizer = "nloptwrap")
+  )
+}
+
+# workload coefficients represent mph change per 10 pitches
+lapply(velocity_models, fixef)
+lapply(velocity_models, isSingular)
+```
+
+## Initial spline curves
+
+Natural splines explore curvature in count-level mean velocity. Fits are weighted by pitch counts and do not adjust for individual pitchers.
+
+```{r}
+spline_data <- ff_complete |>
+  group_by(year, role, pitchcount) |>
+  summarise(mean_value = mean(relspeed), pitches = n(), .groups = "drop") |>
+  filter(pitches >= 30) |>
+  group_by(year, role) |>
+  filter(n_distinct(pitchcount) >= 5) |>
+  ungroup()
+
+ggplot(spline_data, aes(x = pitchcount, y = mean_value, color = role, weight = pitches)) +
+  geom_point(alpha = 0.35, size = 1) +
+  geom_smooth(method = "lm", formula = y ~ splines::ns(x, df = 3), se = FALSE) +
+  facet_wrap(~ year) +
+  labs(title = "Exploratory spline curves for four-seam velocity", x = "Pitch count within appearance", y = "Average velocity (mph)", color = "Role")
+```
