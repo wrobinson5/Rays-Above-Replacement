@@ -36,16 +36,16 @@ Run all chunks in `pitcher_war.Rmd` to prepare season-level pitcher bWAR for com
 
 Run all chunks in each of the four consistency analysis files:
 
-- Starting pitchers — signed slopes
-- Relief pitchers — signed slopes
-- Starting pitchers — absolute-value slopes
-- Relief pitchers — absolute-value slopes
+- `SP_Signed_Consistency.Rmd`
+- `RP_Signed_Consistency.Rmd`
+- `SP_Absolute_Consistency.Rmd`
+- `RP_Absolute_Consistency.Rmd`
 
 Each file calculates pitcher rankings and saves an RDS score file for the dashboard. Keep the generated RDS files in the project’s root folder.
 
 ### 5. Launch the dashboard
 
-Open `app.R` in RStudio and click **Run App**.
+Open `app.R` in R and proceed to launch the Shiny app.
 
 The Shiny dashboard displays Consistency+ rankings with filters for consistency method, pitcher role, season, team, pitch type, and pitch characteristic. Users can search for pitchers, sort rankings, and download filtered results.
 
