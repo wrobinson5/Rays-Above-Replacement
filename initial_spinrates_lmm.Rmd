@@ -1,0 +1,61 @@
+---
+title: "Spinrate LMs"
+author: "Max Pannell"
+date: "2026-09-23"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+```{r}
+pitches_all$spinrate<- as.double(pitches_all$spinrate)
+spinrate_lm <- lm(spinrate ~ pitchcount, data=pitches_all)
+summary(spinrate_lm)
+```
+
+```{r}
+library(lme4)
+library(performance)
+spinrate_lmm <- lmer(spinrate ~ pitchcount + (1 | pitcher), data = pitches_all)
+summary(spinrate_lmm)
+r2(spinrate_lmm)
+```
+
+```{r}
+spinrate_lmm_2 <- lmer(spinrate ~ pitchcount + (pitchcount | pitcher), data = pitches_all)
+spinrate_coefficients <- coef(spinrate_lmm_2)$pitcher
+spinrate_coefficients <- coef(spinrate_lmm_2)$pitcher %>%
+  tibble::rownames_to_column("pitcher") %>%
+  dplyr::rename(
+    intercept_spinrate = `(Intercept)`,
+    coefficient_spinrate = pitchcount)
+```
+
+```{r}
+ggplot(spinrate_coefficients, aes(x = coefficient_spinrate)) +
+  geom_histogram(bins = 20) +
+  labs(
+    x = "Spin Rate Coefficient",
+    y = "Number of Pitchers",
+    title = "Distribution of Pitcher-Specific Spin Rate Coefficients"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+ggplot(spinrate_coefficients, aes(x = coefficient_spinrate)) +
+  geom_density() +
+  labs(
+    x = "Spin Rate Coefficient",
+    y = "Density",
+    title = "Distribution of Pitcher-Specific Spin Rate Coefficients"
+  ) +
+  theme_minimal()
+```
+
+
+

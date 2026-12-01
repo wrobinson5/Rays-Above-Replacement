@@ -9,151 +9,36 @@ output: html_document
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
-### Load data
 
 ```{r}
-library(tidyverse)
-
 pitches23 <- read.csv("pitches_23.csv")
 pitches24 <- read.csv("pitches_24.csv")
 pitches25 <- read.csv("pitches_25.csv")
-```
-
-### Standardize pitcher names
-
-```{r}
-# combine alternate spellings for the same pitcher
-name_fixes <- c(
-  "Aldegheri, Sam"  = "Aldegheri, Samuel",
-  "Bowman, Matt"    = "Bowman, Matthew",
-  "Boyd, Matt"      = "Boyd, Matthew",
-  "Clevinger, Mike" = "Clevinger, Michael",
-  "Cosgrove, Tom"   = "Cosgrove, Thomas",
-  "Devenski, Chris" = "Devenski, Christopher",
-  "Festa, Matt"     = "Festa, Matthew",
-  "Gage, Matt"      = "Gage, Matthew",
-  "Gonsolin, Tony"  = "Gonsolin, Anthony",
-  "Hatch, Tom"      = "Hatch, Thomas",
-  "Kahnle, Tommy"   = "Kahnle, Thomas",
-  "Latz, Jake"      = "Latz, Jacob",
-  "Lucchesi, Joey"  = "Lucchesi, Joseph",
-  "Martin, Chris"   = "Martin, Christopher",
-  "Martinez, Nick"  = "Martinez, Nicholas",
-  "McFarland, TJ"   = "McFarland, T.J.",
-  "Peralta, Sammy"  = "Peralta, Samuel",
-  "Pop, Zach"      = "Pop, Zachary",
-  "Sears, JP"      = "Sears, J.P.",
-  "Soroka, Mike"   = "Soroka, Michael",
-  "Varland, Louie" = "Varland, Louis",
-  "Waldron, Matt"  = "Waldron, Matthew"
-)
+library(tidyverse)
 ```
 
 ```{r}
-# team identifies which person threw the pitch when names are identical
-fix_pitcher_names <- function(df) {
-  df <- df |>
-    mutate(
-      pitcher = recode(as.character(pitcher), !!!name_fixes),
-      pitcher_team = case_when(
-        teambat == 0 ~ as.character(Home),
-        teambat == 1 ~ as.character(Visitor),
-        TRUE ~ NA_character_
-      ),
-      pitcher = case_when(
-        pitcher == "Allen, Logan" &
-          pitcher_team == "Cleveland Guardians" ~ "Allen, Logan (Taylor)",
-        pitcher == "Allen, Logan" &
-          pitcher_team == "Arizona Diamondbacks" ~ "Allen, Logan (Shane)",
-
-        pitcher == "Garcia, Luis" &
-          pitcher_team == "Houston Astros" ~ "Garcia, Luis (Heibardo)",
-        pitcher == "Garcia, Luis" &
-          pitcher_team %in% c("San Diego Padres", "Boston Red Sox",
-                             "Los Angeles Angels") ~ "Garcia, Luis (Amado)",
-
-        pitcher == "Ortiz, Luis" &
-          pitcher_team %in% c("Pittsburgh Pirates",
-                             "Cleveland Guardians") ~ "Ortiz, Luis (Leandro)",
-        pitcher == "Ortiz, Luis" &
-          pitcher_team == "Philadelphia Phillies" ~ "Ortiz, Luis (Francisco)",
-
-        TRUE ~ pitcher
-      )
-    )
-
-  unresolved <- df |>
-    filter(pitcher %in% c("Allen, Logan", "Garcia, Luis", "Ortiz, Luis")) |>
-    distinct(pitcher, pitcher_team)
-
-  if (nrow(unresolved) > 0) {
-    print(unresolved)
-    stop("Check these shared names before calculating pitch counts")
-  }
-
-  df
-}
-
-# fix names before grouping any pitches or appearances
-pitches23 <- fix_pitcher_names(pitches23)
-pitches24 <- fix_pitcher_names(pitches24)
-pitches25 <- fix_pitcher_names(pitches25)
+pitches23 <- pitches23 |>
+  arrange(gameid, pitcher, ab, pitchnum) |>
+  group_by(gameid, pitcher) |>
+  mutate(pitchcount = row_number()) |>
+  ungroup()
 ```
-
-### Calculate pitch counts and roles
 
 ```{r}
-# pitchcount resets for each pitcher in each game
-process_season <- function(df) {
-  df <- df |>
-    arrange(gameid, pitcher, ab, pitchnum) |>
-    group_by(gameid, pitcher) |>
-    mutate(pitchcount = row_number()) |>
-    ungroup()
-
-  # first pitcher for each batting side identifies the two starters
-  starters <- df |>
-    arrange(gameid, teambat, ab, pitchnum) |>
-    group_by(gameid, teambat) |>
-    slice_head(n = 1) |>
-    ungroup() |>
-    distinct(gameid, pitcher) |>
-    mutate(started = TRUE)
-
-  appearances <- df |>
-    distinct(gameid, pitcher) |>
-    left_join(starters, by = c("gameid", "pitcher"),
-              relationship = "one-to-one") |>
-    group_by(pitcher) |>
-    summarise(
-      appearances = n(),
-      starts = sum(!is.na(started)),
-      .groups = "drop"
-    ) |>
-    mutate(
-      startperc = starts / appearances,
-      role = if_else(startperc >= 0.50, "SP", "RP")
-    )
-
-  df |>
-    select(-any_of("role")) |>
-    left_join(appearances |> select(pitcher, role), by = "pitcher", relationship = "many-to-one")
-}
-
-pitches23 <- process_season(pitches23)
-pitches24 <- process_season(pitches24)
-pitches25 <- process_season(pitches25)
+pitches24 <- pitches24 |>
+  arrange(gameid, pitcher, ab, pitchnum) |>
+  group_by(gameid, pitcher) |>
+  mutate(pitchcount = row_number()) |>
+  ungroup()
 ```
-
-### Combine seasons
 
 ```{r}
-pitches_all <- bind_rows(`2023` = pitches23, `2024` = pitches24, `2025` = pitches25, .id = "season")
-
-saveRDS(pitches_all, "pitches_all.rds")
-
-# check the number of distinct pitchers in each season
-pitches_all |>
-  group_by(season) |>
-  summarise(pitchers = n_distinct(pitcher), total_pitches = n(), .groups = "drop")
+pitches25 <- pitches25 |>
+  arrange(gameid, pitcher, ab, pitchnum) |>
+  group_by(gameid, pitcher) |>
+  mutate(pitchcount = row_number()) |>
+  ungroup()
 ```
+
+
